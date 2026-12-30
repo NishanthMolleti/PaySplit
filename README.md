@@ -5,7 +5,7 @@ Log Apple Pay purchases to Splitwise straight from a notification — no server,
 ```
 Tap Apple Pay ─► payment completes ─► ~10s later: "Split Chipotle – $23.40?"
    ─► pick group / friend ─► description + amount prefilled, edit if needed
-   ─► choose split ─► expense created in Splitwise ─► ✅ confirmation banner
+   ─► friends: choose split ─► expense created in Splitwise ─► ✅ confirmation banner
 ```
 
 Built with an iOS **Wallet automation** (iOS 17+) + the free **Splitwise API**.
@@ -29,30 +29,70 @@ Ignore the notification and nothing is logged.
 ./scripts/get-ids.sh
 ```
 
-Prompts for the key (hidden), then prints your user ID, groups, friends, and a
-ready-to-paste **Targets** dictionary for the shortcut. Requires `curl` and `jq`
-(both ship with recent macOS).
+Prompts for the key (hidden), then prints your groups and friends, a **Targets** line
+(one line of JSON) and **YOUR_ID**. You paste both in the next step. Every name in Targets
+is unique: friends who share a first name get their last name, then `(#id)` if they still clash.
 
-## 3. Build the "Split Payment" shortcut
+Requires `curl` and `jq`. macOS 15 and later ship both; on older versions, `brew install jq`.
 
-In the Shortcuts app, create a new shortcut named **Split Payment**:
+## 3. Import the shortcut
+
+Get [`dist/Split Payment.shortcut`](<dist/Split Payment.shortcut>) onto your iPhone:
+
+- AirDrop it, or save it to iCloud Drive and open it in Files, **or**
+- open it on a Mac that has iCloud sync turned on for Shortcuts.
+
+Importing asks three questions:
+
+| Question | Answer |
+|----------|--------|
+| API key | from step 1 |
+| YOUR_ID | from step 2 |
+| Targets | the one line of JSON from step 2; trim it to the groups/friends you use |
+
+Keep the name **Split Payment**. The file in `dist/` contains no key; the installed shortcut does
+(see [Caveats](#caveats)).
+
+**Try it without paying:** run the shortcut by hand. With no Wallet input it asks for a merchant
+and an amount, then carries on as normal. This creates a real expense, so delete it after.
+
+> Not yet tested on an iPhone. The import and the Wallet trigger still need checking on a device.
+> If the import fails, [build it by hand](#build-it-by-hand).
+
+## 4. Create the automation
+
+Shortcuts → **Automation** → **+** → **Wallet** (**Transaction** on some iOS versions) →
+select your cards → **Run Immediately** → add **Run Shortcut** → *Split Payment*,
+input = **Shortcut Input**.
+
+Because it runs in the background, the list prompt arrives as a notification —
+tap it to answer.
+
+## Build it by hand
+
+Only needed if the import doesn't work. In the Shortcuts app, create a new shortcut named
+**Split Payment**:
 
 | # | Action | Details |
 |---|--------|---------|
 | 1 | **Wait** | 10 seconds — lets the Wallet "Done" screen clear |
 | 2 | **Set Variable** `Merchant` | Shortcut Input → *Merchant* |
 | 3 | **Get Numbers from Input** → **Set Variable** `Amount` | Shortcut Input → *Amount* (strips `$`) |
-| 4 | **Dictionary** `Targets` | Paste the output of `get-ids.sh`; trim to the groups/friends you use |
+| 4 | **Text** → **Get Dictionary from Input** → **Set Variable** `Targets` | Paste the Targets line from `get-ids.sh` into the Text action. Remove any dots from names (`St. Louis` → `St Louis`): step 7 reads a dot as a path |
 | 5 | **Choose from List** | Keys of `Targets` + `Skip`. Prompt: `Split Merchant – $Amount?` |
 | 6 | **If** chosen = `Skip` | **Stop This Shortcut** |
 | 7 | **Get Dictionary Value** | chosen key from `Targets` → `Target` |
 | 8 | **Ask for Input** (Text) | "Description", default `Merchant` → `Desc` |
 | 9 | **Ask for Input** (Number) | "Amount", default `Amount` → `Cost` |
-| 10 | **Choose from Menu** | "Split how?" → `Split equally` / `They owe full amount` |
-| 11 | **Build body** | See [Request bodies](#request-bodies) |
-| 12 | **Get Contents of URL** | `POST https://secure.splitwise.com/api/v3.0/create_expense`<br>Header `Authorization: Bearer YOUR_KEY`<br>Request Body: JSON (step 11) |
-| 13 | **Get Dictionary Value** `errors` | from response |
-| 14 | **If** `errors` has any value | **Show Alert** with errors · **Otherwise** **Show Notification** `✅ Logged $Cost – Desc` |
+| 10 | **If** `Target.type` is `group` | Body = [group, split equally](#request-bodies). No split menu |
+| 11 | **Otherwise** (a friend) | **Choose from Menu** "Split how?":<br>`Split equally` → body = friend, split equally<br>`They owe full amount` → body = friend owes the full amount<br>then **End If** |
+| 12 | **Get Contents of URL** | `POST https://secure.splitwise.com/api/v3.0/create_expense`<br>Header `Authorization: Bearer YOUR_KEY`<br>Request Body: JSON (step 10 or 11) → `Response` |
+| 13 | **Get Dictionary Value** | `expenses` from `Response` → **Get First Item** → `id` |
+| 14 | **If** `id` has any value | **Show Notification** `✅ Logged $Cost – Desc` |
+| 15 | **Otherwise** | **Show Alert** with `errors` from `Response`; if empty, `error`; if that is empty too, "Splitwise did not confirm the expense. Check the Splitwise app before you try again." |
+
+Check for the expense `id`, not for missing `errors`: a bad key returns
+`{"error": "..."}` with no `errors` at all, and would look like a success.
 
 ### Request bodies
 
@@ -66,8 +106,10 @@ In the Shortcuts app, create a new shortcut named **Split Payment**:
 **Friend, split equally** → [`examples/friend-equal.json`](examples/friend-equal.json)
 
 Compute shares so they sum exactly to the cost:
-- `TheirShare` = **Round** (Cost ÷ 2) to 2 decimals
-- `MyShare` = Cost − TheirShare
+- `TheirShare` = **Round** (Cost ÷ 2) to hundredths, *Always Round Down*
+- `MyShare` = **Round** (Cost − TheirShare) to hundredths, so you take any odd cent
+
+Send the amounts as Text, as in the examples.
 
 ```json
 { "cost": Cost, "description": Desc, "group_id": 0, "currency_code": "USD",
@@ -78,29 +120,34 @@ Compute shares so they sum exactly to the cost:
 **Friend owes the full amount** → [`examples/friend-owes-full.json`](examples/friend-owes-full.json)
 Same as above with `MyShare = 0`, `TheirShare = Cost`.
 
-> "They owe full" inside a *group* needs a member picker — not covered yet.
+> "They owe full amount" is for friends only. Inside a *group* it needs a member picker, which
+> isn't built yet, so groups always split equally.
 
-## 4. Create the automation
+## Testing
 
-Shortcuts → **Automation** → **+** → **Wallet** → select your cards →
-**Run Immediately** → add **Run Shortcut** → *Split Payment*, input = **Shortcut Input**.
+```bash
+python3 -m unittest discover -s tests -v
+```
 
-Because it runs in the background, the list prompt arrives as a notification —
-tap it to answer.
+Runs offline against a mock Splitwise server. It needs no key and creates no expenses.
 
-## Testing without paying
+After changing `scripts/build_shortcut.py`, rebuild and sign the file in `dist/` (macOS only):
 
-Run the expense call directly from a terminal (creates a real expense — delete it after):
+```bash
+python3 scripts/build_shortcut.py
+```
+
+To check your key and IDs against the real API, run the expense call from a terminal. Edit the
+example IDs first. **This creates a real expense** — delete it after:
 
 ```bash
 curl -s -X POST https://secure.splitwise.com/api/v3.0/create_expense \
   -H "Authorization: Bearer $SPLITWISE_API_KEY" \
   -H "Content-Type: application/json" \
-  -d @examples/group-equal.json | jq '.errors, .expenses[0].id'
+  -d @examples/group-equal.json | jq '{id: .expenses[0].id, errors, error}'
 ```
 
-(Edit the example IDs first.) To test the shortcut itself, temporarily replace
-steps 2–3 with fixed values and run it manually.
+It worked only if `id` is not `null`.
 
 ## Caveats
 
@@ -108,8 +155,8 @@ steps 2–3 with fixed values and run it manually.
   whether API-created expenses count. Fine for a few splits a day.
 - **Authorized amount:** Wallet reports the tap amount — restaurant tips added later
   aren't included. Fix it in the Amount prompt.
-- **Key in plain text:** the API key lives inside the shortcut. Remove it before
-  sharing the shortcut.
+- **Key in plain text:** the API key sits in plain text inside the installed shortcut. Remove it
+  before sharing the shortcut, and never commit an export of it.
 - **Android / Google Pay:** no Wallet trigger. Use MacroDroid/Tasker on the Google
   Wallet notification, regex out merchant + amount, and send the same POST.
 
