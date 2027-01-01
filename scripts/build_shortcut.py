@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Build the "Split Payment" shortcut.
+"""Build the PaySplit shortcuts: the free one and the one for Splitwise Pro.
 
-    python3 scripts/build_shortcut.py                     # dist/Split Payment.shortcut (signed, macOS only)
-    python3 scripts/build_shortcut.py --unsigned out.plist  # only the unsigned workflow, any OS
+    python3 scripts/build_shortcut.py                       # dist/*.shortcut (signed, macOS only)
+    python3 scripts/build_shortcut.py --only free           # just one of them: free or pro
+    python3 scripts/build_shortcut.py --only free --unsigned out.plist  # unsigned, any OS
 
-The file holds no key, ID or name: Shortcuts asks for them when it is imported.
+"Split Payment Free" copies the amount and opens Splitwise. It needs no key.
+"Split Payment" logs the expense through the API, which needs Splitwise Pro. The file
+holds no key, ID or name: Shortcuts asks for them when it is imported.
 
 Money is handled as digits in text, never as a decimal number, because Shortcuts
 writes decimal numbers with the separator of the phone's region ("23,41").
@@ -18,10 +21,13 @@ import uuid
 from pathlib import Path
 
 NAME = "Split Payment"
+FREE_NAME = "Split Payment Free"
 API_URL = "https://secure.splitwise.com/api/v3.0/create_expense"
-DEFAULT_OUTPUT = Path(__file__).resolve().parent.parent / "dist" / (NAME + ".shortcut")
+DIST = Path(__file__).resolve().parent.parent / "dist"
+SPLITWISE_APP = {"BundleIdentifier": "com.Splitwise.SplitwiseMobile", "Name": "Splitwise"}
 
 SKIP = "Skip"
+OPEN = "Split in Splitwise"
 EQUAL = "Split equally"
 FULL = "They owe full amount"
 KEY_PLACEHOLDER = "PASTE_YOUR_SPLITWISE_API_KEY"
@@ -178,7 +184,26 @@ class Builder:
         self._flow("choosefrommenu", group, 2)
 
 
-# -- the shortcut -------------------------------------------------------------
+# -- the shortcuts ------------------------------------------------------------
+
+def workflow(name, b):
+    return {
+        "WFWorkflowName": name,
+        "WFWorkflowActions": b.actions,
+        "WFWorkflowImportQuestions": b.questions,
+        "WFWorkflowInputContentItemClasses": INPUT_CLASSES,
+        "WFWorkflowOutputContentItemClasses": [],
+        "WFWorkflowHasShortcutInputVariables": True,
+        "WFWorkflowHasOutputFallback": False,
+        "WFWorkflowTypes": [],
+        "WFQuickActionSurfaces": [],
+        "WFWorkflowIcon": {"WFWorkflowIconStartColor": 463140863,
+                           "WFWorkflowIconGlyphNumber": 61592},
+        "WFWorkflowClientVersion": "4018.0.4",
+        "WFWorkflowMinimumClientVersion": 900,
+        "WFWorkflowMinimumClientVersionString": "900",
+    }
+
 
 def clean_amount(b, raw):
     """"$1,234.56" -> "01234.56". A comma or point stays only as the decimal separator."""
@@ -191,6 +216,64 @@ def cents_to_money(b, output, cents):
     """1170 -> "11.70"."""
     digits = b.replace("Digits", "[^0-9]", "", "00", cents)
     return b.replace(output, "^0*([0-9]+)([0-9]{2})$", "$1.$2", digits)
+
+
+def read_transaction(b):
+    """Wait, then return the merchant and the raw amount. Without a transaction, ask."""
+    b.comment("Let the Wallet \"Done\" screen clear, then read the transaction. "
+              "Without one (a manual run) ask instead.")
+    b.add("delay", WFDelayTime=10)
+
+    def from_input_or_ask(name, prompt):
+        value = b.text("Transaction " + name, transaction(name))
+        found = b.match("%s Found" % name, "^:\\s*\\S", ":", value)
+        b.when(found, lambda: b.set(name, value),
+               lambda: b.set(name, b.ask("Typed " + name, prompt, "")))
+        return variable(name)
+
+    return from_input_or_ask("Merchant", "Merchant?"), from_input_or_ask("Amount", "Amount in USD?")
+
+
+def shown_amount(b, raw_amount):
+    return b.replace("Shown Amount", "^0+(?=[0-9\\-−])", "", clean_amount(b, raw_amount))
+
+
+def checked_cost(b, typed):
+    """Set and return Cost as "23.40", or alert and stop if the amount makes no sense."""
+    valid = b.match("Valid Amount", "^(?=.*[1-9])[0-9]+(?:[.,][0-9]{0,2})?$", typed)
+
+    def bad_amount():
+        b.alert("Not logged", "The amount must be more than 0, with at most 2 decimals.")
+        b.stop()
+
+    def set_cost():
+        pointed = b.replace("Amount With Point", "^([0-9]+)$", "$1.", typed)
+        b.set("Cost", b.replace("Cost Text", "^0*([0-9]+)[.,]([0-9]{2})[0-9]*$", "$1.$2",
+                                pointed, "00"))
+
+    b.when(valid, set_cost, bad_amount)
+    return variable("Cost")
+
+
+def build_free():
+    """No API: copy the amount and open the Splitwise app."""
+    b = Builder()
+    b.comment("PaySplit Free: copies an Apple Pay amount and opens Splitwise, where you add the "
+              "expense yourself. It uses no API key and sends nothing.")
+    merchant, raw_amount = read_transaction(b)
+    amount = shown_amount(b, raw_amount)
+
+    def hand_over():
+        cost = checked_cost(b, clean_amount(b, amount))
+        b.add("setclipboard", WFInput=attachment(cost))
+        b.add("notification", WFNotificationActionTitle="PaySplit",
+              WFNotificationActionBody=text("Copied $", cost, " – ", merchant,
+                                            ". Paste it as the amount in Splitwise."))
+        b.add("openapp", WFAppIdentifier=SPLITWISE_APP["BundleIdentifier"],
+              WFSelectedApp=SPLITWISE_APP)
+
+    b.menu(text("Split ", merchant, " – $", amount, "?"), {OPEN: hand_over, SKIP: b.stop})
+    return workflow(FREE_NAME, b)
 
 
 def build():
@@ -212,20 +295,8 @@ def build():
                              " ", raw_targets)
     targets = b.add("detect.dictionary", "Targets", WFInput=attachment(safe_targets))
 
-    b.comment("Let the Wallet \"Done\" screen clear, then read the transaction. "
-              "Without one (a manual run) ask instead.")
-    b.add("delay", WFDelayTime=10)
-
-    def from_input_or_ask(name, prompt):
-        value = b.text("Transaction " + name, transaction(name))
-        found = b.match("%s Found" % name, "^:\\s*\\S", ":", value)
-        b.when(found, lambda: b.set(name, value),
-               lambda: b.set(name, b.ask("Typed " + name, prompt, "")))
-        return variable(name)
-
-    merchant = from_input_or_ask("Merchant", "Merchant?")
-    raw_amount = from_input_or_ask("Amount", "Amount in USD?")
-    amount = b.replace("Shown Amount", "^0+(?=[0-9\\-−])", "", clean_amount(b, raw_amount))
+    merchant, raw_amount = read_transaction(b)
+    amount = shown_amount(b, raw_amount)
 
     names = b.add("getvalueforkey", "Target Names", WFInput=attachment(targets),
                   WFGetDictionaryValueType="All Keys")
@@ -251,19 +322,7 @@ def build():
 
     desc = b.ask("Description", "Description", merchant)
     typed = clean_amount(b, b.ask("Typed Cost", "Amount in USD", amount))
-    valid = b.match("Valid Amount", "^(?=.*[1-9])[0-9]+(?:[.,][0-9]{0,2})?$", typed)
-
-    def bad_amount():
-        b.alert("Not logged", "The amount must be more than 0, with at most 2 decimals.")
-        b.stop()
-
-    def set_cost():
-        pointed = b.replace("Amount With Point", "^([0-9]+)$", "$1.", typed)
-        b.set("Cost", b.replace("Cost Text", "^0*([0-9]+)[.,]([0-9]{2})[0-9]*$", "$1.$2",
-                                pointed, "00"))
-
-    b.when(valid, set_cost, bad_amount)
-    cost = variable("Cost")
+    cost = checked_cost(b, typed)
 
     def post(*fields):
         response = b.add(
@@ -340,30 +399,18 @@ def build():
     b.when(b.match("JSON Reply", "^:\\s*\\{", ":", response), read_reply)
     b.alert("Not logged", variable("Problem"))
 
-    return {
-        "WFWorkflowName": NAME,
-        "WFWorkflowActions": b.actions,
-        "WFWorkflowImportQuestions": b.questions,
-        "WFWorkflowInputContentItemClasses": INPUT_CLASSES,
-        "WFWorkflowOutputContentItemClasses": [],
-        "WFWorkflowHasShortcutInputVariables": True,
-        "WFWorkflowHasOutputFallback": False,
-        "WFWorkflowTypes": [],
-        "WFQuickActionSurfaces": [],
-        "WFWorkflowIcon": {"WFWorkflowIconStartColor": 463140863,
-                           "WFWorkflowIconGlyphNumber": 61592},
-        "WFWorkflowClientVersion": "4018.0.4",
-        "WFWorkflowMinimumClientVersion": 900,
-        "WFWorkflowMinimumClientVersionString": "900",
-    }
+    return workflow(NAME, b)
 
 
-def sign(workflow, output):
+BUILDS = {"free": (FREE_NAME, build_free), "pro": (NAME, build)}
+
+
+def sign(plist, output):
     """Sign with Apple's own tool. Raises CalledProcessError if it refuses."""
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as folder:
-        unsigned = Path(folder) / (NAME + ".shortcut")
-        unsigned.write_bytes(plistlib.dumps(workflow, fmt=plistlib.FMT_BINARY))
+        unsigned = Path(folder) / output.name
+        unsigned.write_bytes(plistlib.dumps(plist, fmt=plistlib.FMT_BINARY))
         signed = Path(folder) / "signed.shortcut"
         subprocess.run(["/usr/bin/shortcuts", "sign", "--mode", "anyone",
                         "--input", str(unsigned), "--output", str(signed)],
@@ -372,21 +419,24 @@ def sign(workflow, output):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Build the "Split Payment" shortcut.')
-    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    parser = argparse.ArgumentParser(description="Build the PaySplit shortcuts.")
+    parser.add_argument("--only", choices=list(BUILDS), help="build just this one")
     parser.add_argument("--unsigned", type=Path, metavar="FILE",
-                        help="write only the unsigned workflow (XML plist) to FILE")
+                        help="write only the unsigned workflow (XML plist) to FILE; needs --only")
     args = parser.parse_args()
-    workflow = build()
     if args.unsigned:
-        args.unsigned.write_bytes(plistlib.dumps(workflow))
+        if not args.only:
+            parser.error("--unsigned needs --only free or --only pro")
+        args.unsigned.write_bytes(plistlib.dumps(BUILDS[args.only][1]()))
         print("Wrote unsigned", args.unsigned)
         return
-    try:
-        sign(workflow, args.output)
-    except (OSError, subprocess.SubprocessError) as error:
-        sys.exit("Signing failed: %s\n%s" % (error, getattr(error, "stderr", None) or ""))
-    print("Wrote", args.output)
+    for name, make in [BUILDS[args.only]] if args.only else BUILDS.values():
+        output = DIST / (name + ".shortcut")
+        try:
+            sign(make(), output)
+        except (OSError, subprocess.SubprocessError) as error:
+            sys.exit("Signing failed: %s\n%s" % (error, getattr(error, "stderr", None) or ""))
+        print("Wrote", output)
 
 
 if __name__ == "__main__":

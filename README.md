@@ -1,6 +1,42 @@
 # PaySplit
 
-Log Apple Pay purchases to Splitwise straight from a notification — no server, no Splitwise Pro.
+Split Apple Pay purchases in Splitwise straight from a notification — no server.
+
+There are two versions:
+
+| | [Free](#free-version) | [Pro](#pro-version) |
+|---|---|---|
+| Splitwise plan | Any | **Splitwise Pro**, for as long as you use it |
+| After you pay | Copies the amount and opens Splitwise; you add the expense | Creates the expense for you |
+| Setup | Import, add the automation | API key, IDs, import, add the automation |
+| Stores an API key | No | Yes, in plain text in the shortcut |
+
+Splitwise only gives API access to Pro accounts, and it stops if Pro lapses.
+
+> Neither version has been tested on an iPhone yet. The import and the Wallet trigger still need
+> checking on a device.
+
+---
+
+# Free version
+
+```
+Tap Apple Pay ─► payment completes ─► ~10s later: "Split Chipotle – $23.40?"
+   ─► Split in Splitwise ─► amount copied, Splitwise opens ─► paste, pick who, save
+```
+
+1. Get [`dist/Split Payment Free.shortcut`](<dist/Split Payment Free.shortcut>) onto your iPhone
+   (AirDrop, or iCloud Drive and Files) and tap **Add Shortcut**. It asks for nothing.
+2. **Try it without paying:** run it by hand and type a merchant and an amount. It should open
+   Splitwise with the amount ready to paste. Nothing is logged until you save it there.
+3. [Create the automation](#4-create-the-automation), choosing *Split Payment Free*.
+
+It needs the Splitwise app installed. The amount replaces whatever was on your clipboard, and a
+notification shows the merchant so you can type it as the description.
+
+---
+
+# Pro version
 
 ```
 Tap Apple Pay ─► payment completes ─► ~10s later: "Split Chipotle – $23.40?"
@@ -8,14 +44,14 @@ Tap Apple Pay ─► payment completes ─► ~10s later: "Split Chipotle – $2
    ─► friends: choose split ─► expense created in Splitwise ─► ✅ confirmation banner
 ```
 
-Built with an iOS **Wallet automation** (iOS 17+) + the free **Splitwise API**.
+Built with an iOS **Wallet automation** (iOS 17+) + the **Splitwise API**.
 Ignore the notification and nothing is logged.
 
 ---
 
-## 1. Get a Splitwise API key (free)
+## 1. Get a Splitwise API key (needs Pro)
 
-1. Log in at <https://www.splitwise.com>.
+1. Log in at <https://www.splitwise.com> with a Splitwise Pro account.
 2. Open <https://secure.splitwise.com/apps> → **Register your application**.
    - Name: `PaySplit` · Description: anything · Homepage URL: any URL · Callback URL: blank.
 3. Accept the terms → **Register and get API key**.
@@ -56,16 +92,15 @@ Keep the name **Split Payment**. The file in `dist/` contains no key; the instal
 **Try it without paying:** run the shortcut by hand. With no Wallet input it asks for a merchant
 and an amount, then carries on as normal. This creates a real expense, so delete it after.
 
-> Not yet tested on an iPhone. The import and the Wallet trigger still need checking on a device.
-> If the import fails, [build it by hand](#build-it-by-hand).
+If the import fails, [build it by hand](#build-it-by-hand).
 
 ## 4. Create the automation
 
 Shortcuts → **Automation** → **+** → **Wallet** (**Transaction** on some iOS versions) →
-select your cards → **Run Immediately** → add **Run Shortcut** → *Split Payment*,
-input = **Shortcut Input**.
+select your cards → **Run Immediately** → add **Run Shortcut** → *Split Payment*
+(or *Split Payment Free*), input = **Shortcut Input**.
 
-Because it runs in the background, the list prompt arrives as a notification —
+Because it runs in the background, the prompt arrives as a notification —
 tap it to answer.
 
 ## Build it by hand
@@ -131,7 +166,7 @@ python3 -m unittest discover -s tests -v
 
 Runs offline against a mock Splitwise server. It needs no key and creates no expenses.
 
-After changing `scripts/build_shortcut.py`, rebuild and sign the file in `dist/` (macOS only):
+After changing `scripts/build_shortcut.py`, rebuild and sign the files in `dist/` (macOS only):
 
 ```bash
 python3 scripts/build_shortcut.py
@@ -151,11 +186,11 @@ It worked only if `id` is not `null`.
 
 ## Caveats
 
-- **Free-tier limits:** Splitwise limits daily expenses on free accounts; unclear
-  whether API-created expenses count. Fine for a few splits a day.
+- **Free accounts:** the Pro version won't work, because Splitwise only gives API access to Pro
+  accounts. The free version works, within Splitwise's daily limit on expenses.
 - **Authorized amount:** Wallet reports the tap amount — restaurant tips added later
-  aren't included. Fix it in the Amount prompt.
-- **Key in plain text:** the API key sits in plain text inside the installed shortcut. Remove it
+  aren't included. Fix it in the Amount prompt, or in Splitwise.
+- **Key in plain text (Pro version):** the API key sits in plain text inside the installed shortcut. Remove it
   before sharing the shortcut, and never commit an export of it.
 - **Android / Google Pay:** no Wallet trigger. Use MacroDroid/Tasker on the Google
   Wallet notification, regex out merchant + amount, and send the same POST.

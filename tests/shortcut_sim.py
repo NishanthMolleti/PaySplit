@@ -56,6 +56,8 @@ ALLOWED = {
                     "WFJSONValues"},
     "alert": {"WFAlertActionTitle", "WFAlertActionMessage", "WFAlertActionCancelButtonShown"},
     "notification": {"WFNotificationActionTitle", "WFNotificationActionBody"},
+    "setclipboard": {"WFInput"},
+    "openapp": {"WFAppIdentifier", "WFSelectedApp"},
     "exit": set(),
 }
 
@@ -89,6 +91,7 @@ class Simulator:
         self.separator = decimal_separator
         self.variables, self.outputs = {}, {}
         self.prompts, self.alerts, self.notifications = [], [], []
+        self.clipboard, self.opened = None, []
         self.waited = 0
         self.setup = {}
         for question, answer in zip(workflow["WFWorkflowImportQuestions"], setup or ()):
@@ -383,6 +386,14 @@ class Simulator:
 
     def _do_notification(self, params):
         self.notifications.append(self.param(params["WFNotificationActionBody"]))
+
+    def _do_setclipboard(self, params):
+        self.clipboard = self.param(params["WFInput"])
+
+    def _do_openapp(self, params):
+        if params["WFSelectedApp"]["BundleIdentifier"] != params["WFAppIdentifier"]:
+            raise SimError("the two app identifiers differ")
+        self.opened.append(params["WFAppIdentifier"])
 
     def _do_exit(self, params):
         raise _Exit
